@@ -16,7 +16,7 @@ import pyperclip
 
 
 APP_NAME = "PasteHub"
-APP_VERSION = "1.1.0"
+APP_VERSION = "1.3.0"
 GITHUB_REPOSITORY = "Akimitssu/PasteHub"
 
 
@@ -38,12 +38,64 @@ user32 = ctypes.windll.user32
 
 MOD_ALT = 0x0001
 MOD_CONTROL = 0x0002
+MOD_SHIFT = 0x0004
+MOD_WIN = 0x0008
 VK_SPACE = 0x20
 VK_CONTROL = 0x11
 VK_V = 0x56
 WM_HOTKEY = 0x0312
 HOTKEY_ID = 1
 KEYEVENTF_KEYUP = 0x0002
+WM_RELOAD_HOTKEY = 0x8001
+
+SETTINGS_FILE = app_data_dir() / "settings.json"
+DEFAULT_SETTINGS = {
+    "hotkey": "Ctrl + Alt + Space",
+    "theme": "Фиолетовая"
+}
+
+THEMES = {
+    "Фиолетовая": {
+        "mode": "dark", "bg": "#070814", "card": "#121425", "input": "#101321",
+        "surface": "#191B2D", "surface_hover": "#2F2057", "border": "#312653",
+        "accent": "#5C2DCA", "accent_hover": "#8B5CFF", "accent_soft": "#3D1F79",
+        "accent_text": "#A070FF", "text": "#F5F2FF", "on_accent": "#FFFFFF", "muted": "#A9A3C7",
+        "danger": "#7C273B", "danger_hover": "#B83D5A", "paste": "#1A7CA8",
+        "paste_hover": "#5AD1FF"
+    },
+    "Розовая": {
+        "mode": "dark", "bg": "#160B13", "card": "#24121F", "input": "#1E101A",
+        "surface": "#301727", "surface_hover": "#5A2448", "border": "#5C294D",
+        "accent": "#B83280", "accent_hover": "#E85CA5", "accent_soft": "#70204F",
+        "accent_text": "#FF83C2", "text": "#FFF2F8", "on_accent": "#FFFFFF", "muted": "#D8A8C2",
+        "danger": "#8C293D", "danger_hover": "#C94962", "paste": "#8C3AAE",
+        "paste_hover": "#C875E8"
+    },
+    "Зелёная": {
+        "mode": "dark", "bg": "#07120D", "card": "#102019", "input": "#0C1A14",
+        "surface": "#152B21", "surface_hover": "#24573F", "border": "#285540",
+        "accent": "#198754", "accent_hover": "#32B978", "accent_soft": "#155E3D",
+        "accent_text": "#57D996", "text": "#F0FFF7", "on_accent": "#FFFFFF", "muted": "#A4CBB6",
+        "danger": "#7C323A", "danger_hover": "#B84A56", "paste": "#187D78",
+        "paste_hover": "#42BDB5"
+    },
+    "Белая": {
+        "mode": "light", "bg": "#F4F6FA", "card": "#FFFFFF", "input": "#F7F8FC",
+        "surface": "#ECEFF5", "surface_hover": "#DDE4F2", "border": "#D5DAE5",
+        "accent": "#4969D8", "accent_hover": "#6381E8", "accent_soft": "#DDE5FF",
+        "accent_text": "#3454C5", "text": "#171A24", "on_accent": "#FFFFFF", "muted": "#626A7C",
+        "danger": "#C74759", "danger_hover": "#DF6070", "paste": "#16849A",
+        "paste_hover": "#25A9C2"
+    },
+    "Чёрная": {
+        "mode": "dark", "bg": "#000000", "card": "#0B0B0B", "input": "#111111",
+        "surface": "#181818", "surface_hover": "#2A2A2A", "border": "#303030",
+        "accent": "#3D3D3D", "accent_hover": "#5A5A5A", "accent_soft": "#242424",
+        "accent_text": "#E2E2E2", "text": "#FFFFFF", "on_accent": "#FFFFFF", "muted": "#AAAAAA",
+        "danger": "#702B35", "danger_hover": "#A54250", "paste": "#315D6B",
+        "paste_hover": "#4B8496"
+    }
+}
 
 
 class PasteHub(ctk.CTk):
@@ -54,21 +106,27 @@ class PasteHub(ctk.CTk):
         self.geometry("1220x760")
         self.minsize(960, 600)
 
-        ctk.set_appearance_mode("dark")
         ctk.set_default_color_theme("dark-blue")
 
+        self.settings = self.load_settings()
+        self.colors = THEMES[self.settings["theme"]]
+        ctk.set_appearance_mode(self.colors["mode"])
         self.data = self.load_data()
         self.selected_category_index = None
         self.selected_template_index = None
         self.navigation_area = "categories"
         self.visible_template_indices = []
+        self.category_widgets = {}
+        self.template_widgets = {}
+        self.template_widget_pool = []
+        self.search_refresh_job = None
 
-        self.configure(fg_color="#070814")
+        self.hotkey_thread_id = None
+        self.configure(fg_color=self.colors["bg"])
 
         self.build_ui()
         self.bind_keyboard_navigation()
         self.update_navigation_highlight()
-        self.refresh_categories()
         self.select_first_template()
 
         self.protocol("WM_DELETE_WINDOW", self.hide_window)
@@ -78,6 +136,29 @@ class PasteHub(ctk.CTk):
     # =========================
     # DATA
     # =========================
+
+    def load_settings(self):
+        settings = DEFAULT_SETTINGS.copy()
+        try:
+            if SETTINGS_FILE.exists():
+                with open(SETTINGS_FILE, "r", encoding="utf-8") as f:
+                    saved = json.load(f)
+                if isinstance(saved, dict):
+                    settings.update(saved)
+        except Exception:
+            pass
+
+        if settings.get("theme") not in THEMES:
+            settings["theme"] = DEFAULT_SETTINGS["theme"]
+        try:
+            self.parse_hotkey(settings.get("hotkey", ""))
+        except ValueError:
+            settings["hotkey"] = DEFAULT_SETTINGS["hotkey"]
+        return settings
+
+    def save_settings(self):
+        with open(SETTINGS_FILE, "w", encoding="utf-8") as f:
+            json.dump(self.settings, f, ensure_ascii=False, indent=2)
 
     def load_data(self):
         if not DATA_FILE.exists():
@@ -130,7 +211,7 @@ class PasteHub(ctk.CTk):
         self.grid_columnconfigure(2, weight=1)
         self.grid_rowconfigure(1, weight=1)
 
-        self.header = ctk.CTkFrame(self, fg_color="#070814", corner_radius=0)
+        self.header = ctk.CTkFrame(self, fg_color=self.colors["bg"], corner_radius=0)
         self.header.grid(row=0, column=0, columnspan=3, sticky="ew", padx=18, pady=(18, 12))
         self.header.grid_columnconfigure(1, weight=1)
 
@@ -138,22 +219,22 @@ class PasteHub(ctk.CTk):
             self.header,
             text="▣  PasteHub",
             font=("Segoe UI", 28, "bold"),
-            text_color="#F5F2FF"
+            text_color=self.colors["text"]
         )
         self.logo.grid(row=0, column=0, sticky="w")
 
         self.search_var = ctk.StringVar()
-        self.search_var.trace_add("write", lambda *_: self.refresh_templates())
+        self.search_var.trace_add("write", self.schedule_templates_refresh)
 
         self.search = ctk.CTkEntry(
             self.header,
             textvariable=self.search_var,
             placeholder_text="Поиск шаблонов...",
             height=46,
-            fg_color="#101321",
-            border_color="#2F2855",
-            text_color="#F5F2FF",
-            placeholder_text_color="#8F89AD",
+            fg_color=self.colors["input"],
+            border_color=self.colors["border"],
+            text_color=self.colors["text"],
+            placeholder_text_color=self.colors["muted"],
             corner_radius=12,
             font=("Segoe UI", 15)
         )
@@ -161,28 +242,25 @@ class PasteHub(ctk.CTk):
 
         self.hotkey_label = ctk.CTkLabel(
             self.header,
-            text="Ctrl + Alt + Space",
+            text=self.settings["hotkey"],
             font=("Segoe UI", 13),
-            text_color="#A9A3C7"
+            text_color=self.colors["muted"]
         )
         self.hotkey_label.grid(row=0, column=2, sticky="e", padx=(0, 18))
 
-        self.autostart_var = ctk.BooleanVar(value=self.is_autostart_enabled())
-        self.autostart = ctk.CTkCheckBox(
+        self.settings_btn = ctk.CTkButton(
             self.header,
-            text="Автозапуск",
-            variable=self.autostart_var,
-            command=self.toggle_autostart,
-            checkbox_width=22,
-            checkbox_height=22,
-            border_width=2,
-            corner_radius=6,
+            text="⚙  Настройки",
+            command=self.open_settings,
+            height=40,
+            width=132,
+            corner_radius=10,
             font=("Segoe UI", 14),
-            text_color="#D8D2FF",
-            fg_color="#8B5CFF",
-            hover_color="#A070FF"
+            text_color=self.colors["on_accent"],
+            fg_color=self.colors["accent"],
+            hover_color=self.colors["accent_hover"]
         )
-        self.autostart.grid(row=0, column=3, sticky="e")
+        self.settings_btn.grid(row=0, column=3, sticky="e")
 
         self.categories_card = self.card(self)
         self.categories_card.grid(row=1, column=0, sticky="nsew", padx=(18, 8), pady=(0, 18))
@@ -196,8 +274,8 @@ class PasteHub(ctk.CTk):
         self.categories_list = ctk.CTkScrollableFrame(
             self.categories_card,
             fg_color="transparent",
-            scrollbar_button_color="#2C254F",
-            scrollbar_button_hover_color="#8B5CFF"
+            scrollbar_button_color=self.colors["border"],
+            scrollbar_button_hover_color=self.colors["accent_hover"]
         )
         self.categories_list.grid(row=1, column=0, sticky="nsew", padx=12)
 
@@ -209,8 +287,8 @@ class PasteHub(ctk.CTk):
             category_buttons,
             "+ Категория",
             self.add_category,
-            color="#5C2DCA",
-            hover="#8B5CFF"
+            color=self.colors["accent"],
+            hover=self.colors["accent_hover"]
         )
         self.add_category_btn.grid(row=0, column=0, sticky="ew", padx=(0, 6))
 
@@ -218,8 +296,8 @@ class PasteHub(ctk.CTk):
             category_buttons,
             "Переименовать",
             self.rename_category,
-            color="#272A43",
-            hover="#393D61"
+            color=self.colors["surface"],
+            hover=self.colors["surface_hover"]
         )
         self.rename_category_btn.grid(row=0, column=1, sticky="ew", padx=(6, 0))
 
@@ -227,8 +305,8 @@ class PasteHub(ctk.CTk):
             category_buttons,
             "Удалить",
             self.delete_category,
-            color="#7C273B",
-            hover="#B83D5A"
+            color=self.colors["danger"],
+            hover=self.colors["danger_hover"]
         )
         self.delete_category_btn.grid(row=0, column=2, sticky="ew", padx=(6, 0))
 
@@ -249,32 +327,41 @@ class PasteHub(ctk.CTk):
         self.templates_list = ctk.CTkScrollableFrame(
             self.templates_card,
             fg_color="transparent",
-            scrollbar_button_color="#2C254F",
-            scrollbar_button_hover_color="#8B5CFF"
+            scrollbar_button_color=self.colors["border"],
+            scrollbar_button_hover_color=self.colors["accent_hover"]
         )
         self.templates_list.grid(row=1, column=0, sticky="nsew", padx=12, pady=(0, 12))
 
         bottom_template_buttons = ctk.CTkFrame(self.templates_card, fg_color="transparent")
         bottom_template_buttons.grid(row=2, column=0, sticky="ew", padx=18, pady=(0, 18))
-        bottom_template_buttons.grid_columnconfigure((0, 1), weight=1)
+        bottom_template_buttons.grid_columnconfigure((0, 1, 2), weight=1)
 
         self.rename_btn = self.neon_button(
             bottom_template_buttons,
             "Переименовать",
             self.rename_selected,
-            color="#272A43",
-            hover="#393D61"
+            color=self.colors["surface"],
+            hover=self.colors["surface_hover"]
         )
         self.rename_btn.grid(row=0, column=0, sticky="ew", padx=(0, 6))
+
+        self.move_btn = self.neon_button(
+            bottom_template_buttons,
+            "Переместить",
+            self.move_selected_template,
+            color=self.colors["surface"],
+            hover=self.colors["surface_hover"]
+        )
+        self.move_btn.grid(row=0, column=1, sticky="ew", padx=6)
 
         self.delete_btn = self.neon_button(
             bottom_template_buttons,
             "Удалить",
             self.delete_selected,
-            color="#7C273B",
-            hover="#B83D5A"
+            color=self.colors["danger"],
+            hover=self.colors["danger_hover"]
         )
-        self.delete_btn.grid(row=0, column=1, sticky="ew", padx=(6, 0))
+        self.delete_btn.grid(row=0, column=2, sticky="ew", padx=(6, 0))
 
         self.editor_card = self.card(self)
         self.editor_card.grid(row=1, column=2, sticky="nsew", padx=(8, 18), pady=(0, 18))
@@ -285,7 +372,7 @@ class PasteHub(ctk.CTk):
             self.editor_card,
             text="Выберите шаблон",
             font=("Segoe UI", 14),
-            text_color="#A070FF",
+            text_color=self.colors["accent_text"],
             anchor="w"
         )
         self.breadcrumbs.grid(row=0, column=0, sticky="ew", padx=22, pady=(22, 8))
@@ -300,9 +387,9 @@ class PasteHub(ctk.CTk):
             self.editor_card,
             textvariable=self.title_var,
             height=52,
-            fg_color="#101321",
-            border_color="#342A58",
-            text_color="#FFFFFF",
+            fg_color=self.colors["input"],
+            border_color=self.colors["border"],
+            text_color=self.colors["text"],
             corner_radius=12,
             font=("Segoe UI", 17)
         )
@@ -314,10 +401,10 @@ class PasteHub(ctk.CTk):
 
         self.textbox = ctk.CTkTextbox(
             self.editor_card,
-            fg_color="#101321",
-            border_color="#342A58",
+            fg_color=self.colors["input"],
+            border_color=self.colors["border"],
             border_width=1,
-            text_color="#FFFFFF",
+            text_color=self.colors["text"],
             corner_radius=12,
             font=("Consolas", 16),
             wrap="word"
@@ -333,8 +420,8 @@ class PasteHub(ctk.CTk):
             self.actions,
             "Сохранить",
             self.save_selected,
-            color="#5C2DCA",
-            hover="#8B5CFF"
+            color=self.colors["accent"],
+            hover=self.colors["accent_hover"]
         )
         self.save_btn.grid(row=0, column=0, sticky="ew", padx=(0, 8))
 
@@ -342,8 +429,8 @@ class PasteHub(ctk.CTk):
             self.actions,
             "Копировать",
             self.copy_selected,
-            color="#272A43",
-            hover="#393D61"
+            color=self.colors["surface"],
+            hover=self.colors["surface_hover"]
         )
         self.copy_btn.grid(row=0, column=1, sticky="ew", padx=8)
 
@@ -351,15 +438,15 @@ class PasteHub(ctk.CTk):
             self.actions,
             "Вставить",
             self.paste_selected,
-            color="#1A7CA8",
-            hover="#5AD1FF"
+            color=self.colors["paste"],
+            hover=self.colors["paste_hover"]
         )
         self.paste_btn.grid(row=0, column=2, sticky="ew", padx=(8, 0))
 
         self.status = ctk.CTkLabel(
             self,
             text="Tab — категории/шаблоны | ↑ ↓ — выбор | Enter — вставить шаблон",
-            text_color="#918BAE",
+            text_color=self.colors["muted"],
             font=("Segoe UI", 13),
             anchor="w"
         )
@@ -373,9 +460,9 @@ class PasteHub(ctk.CTk):
             width=270,
             anchor="e",
             fg_color="transparent",
-            hover_color="#17192B",
+            hover_color=self.colors["surface"],
             border_width=0,
-            text_color="#A9A3C7",
+            text_color=self.colors["muted"],
             font=("Segoe UI", 12)
         )
         self.update_btn.grid(row=2, column=2, sticky="e", padx=(12, 24), pady=(0, 14))
@@ -383,8 +470,8 @@ class PasteHub(ctk.CTk):
     def card(self, parent):
         return ctk.CTkFrame(
             parent,
-            fg_color="#121425",
-            border_color="#312653",
+            fg_color=self.colors["card"],
+            border_color=self.colors["border"],
             border_width=1,
             corner_radius=18
         )
@@ -394,7 +481,7 @@ class PasteHub(ctk.CTk):
             parent,
             text=text,
             font=("Segoe UI", 14, "bold"),
-            text_color="#A9A3C7",
+            text_color=self.colors["muted"],
             anchor="w"
         )
 
@@ -403,22 +490,24 @@ class PasteHub(ctk.CTk):
             parent,
             text=text,
             font=("Segoe UI", 13, "bold"),
-            text_color="#A9A3C7",
+            text_color=self.colors["muted"],
             anchor="w"
         )
 
-    def neon_button(self, parent, text, command, color="#5C2DCA", hover="#8B5CFF"):
+    def neon_button(self, parent, text, command, color=None, hover=None):
+        button_color = color or self.colors["accent"]
         return ctk.CTkButton(
             parent,
             text=text,
             command=command,
             height=46,
-            fg_color=color,
-            hover_color=hover,
-            text_color="#FFFFFF",
+            fg_color=button_color,
+            hover_color=hover or self.colors["accent_hover"],
+            text_color=(self.colors["text"] if button_color == self.colors["surface"]
+                        else self.colors["on_accent"]),
             corner_radius=12,
             border_width=1,
-            border_color="#7D5CFF",
+            border_color=self.colors["accent_hover"],
             font=("Segoe UI", 14, "bold")
         )
 
@@ -429,12 +518,12 @@ class PasteHub(ctk.CTk):
             command=command,
             width=38,
             height=38,
-            fg_color="#1B1D31",
-            hover_color="#5C2DCA",
-            text_color="#FFFFFF",
+            fg_color=self.colors["surface"],
+            hover_color=self.colors["accent"],
+            text_color=self.colors["text"],
             corner_radius=10,
             border_width=1,
-            border_color="#322653",
+            border_color=self.colors["border"],
             font=("Segoe UI", 20, "bold")
         )
 
@@ -442,15 +531,17 @@ class PasteHub(ctk.CTk):
         for widget in self.categories_list.winfo_children():
             widget.destroy()
 
+        self.category_widgets = {}
+
         for index, category in enumerate(self.data["categories"]):
             count = len(category.get("templates", []))
             selected = index == self.selected_category_index
 
             item = ctk.CTkFrame(
                 self.categories_list,
-                fg_color="#5C2DCA" if selected else "transparent",
+                fg_color=self.colors["accent"] if selected else "transparent",
                 border_width=1 if selected else 0,
-                border_color="#9B6CFF",
+                border_color=self.colors["accent_hover"],
                 corner_radius=12
             )
             item.pack(fill="x", padx=0, pady=5)
@@ -462,7 +553,7 @@ class PasteHub(ctk.CTk):
                 anchor="w",
                 justify="left",
                 wraplength=185,
-                text_color="#FFFFFF",
+                text_color=self.colors["on_accent"] if selected else self.colors["text"],
                 font=("Segoe UI", 15, "bold" if selected else "normal")
             )
             name_label.grid(row=0, column=0, sticky="ew", padx=(14, 8), pady=12)
@@ -472,12 +563,14 @@ class PasteHub(ctk.CTk):
                 text=str(count),
                 width=34,
                 height=28,
-                fg_color="#241C40" if selected else "#191B2D",
+                fg_color=self.colors["accent_soft"] if selected else self.colors["surface"],
                 corner_radius=10,
-                text_color="#FFFFFF",
+                text_color=self.colors["text"],
                 font=("Segoe UI", 13, "bold")
             )
             count_label.grid(row=0, column=1, sticky="e", padx=(0, 12), pady=12)
+
+            self.category_widgets[index] = (item, name_label, count_label)
 
             item.bind("<Button-1>", lambda e, i=index: self.select_category(i))
             name_label.bind("<Button-1>", lambda e, i=index: self.select_category(i))
@@ -485,9 +578,32 @@ class PasteHub(ctk.CTk):
 
         self.refresh_templates()
 
+    def update_category_styles(self):
+        for index, widgets in self.category_widgets.items():
+            item, name_label, count_label = widgets
+            selected = index == self.selected_category_index
+            item.configure(
+                fg_color=self.colors["accent"] if selected else "transparent",
+                border_width=1 if selected else 0
+            )
+            name_label.configure(
+                text_color=self.colors["on_accent"] if selected else self.colors["text"],
+                font=("Segoe UI", 15, "bold" if selected else "normal")
+            )
+            count_label.configure(
+                fg_color=self.colors["accent_soft"] if selected else self.colors["surface"]
+            )
+
+    def schedule_templates_refresh(self, *_):
+        if self.search_refresh_job is not None:
+            self.after_cancel(self.search_refresh_job)
+        self.search_refresh_job = self.after(120, self.refresh_templates)
+
     def refresh_templates(self):
-        for widget in self.templates_list.winfo_children():
-            widget.destroy()
+        self.search_refresh_job = None
+        self.template_widgets = {}
+        for button in self.template_widget_pool:
+            button.pack_forget()
 
         query = self.search_var.get().strip().lower()
         self.visible_template_indices = []
@@ -497,6 +613,7 @@ class PasteHub(ctk.CTk):
 
         templates = self.data["categories"][self.selected_category_index].get("templates", [])
 
+        visible_items = []
         for index, item in enumerate(templates):
             title = item.get("title", "")
             text = item.get("text", "")
@@ -505,24 +622,49 @@ class PasteHub(ctk.CTk):
                 continue
 
             self.visible_template_indices.append(index)
+            visible_items.append((index, title))
 
+        for position, (index, title) in enumerate(visible_items):
             selected = index == self.selected_template_index
 
-            btn = ctk.CTkButton(
-                self.templates_list,
-                text=f">_   {title}",
-                command=lambda i=index: self.select_template(i),
-                height=58,
-                anchor="w",
-                fg_color="#3D1F79" if selected else "#16182A",
-                hover_color="#2F2057",
-                border_width=1,
-                border_color="#8B5CFF" if selected else "#292440",
-                corner_radius=12,
-                text_color="#FFFFFF",
+            if position < len(self.template_widget_pool):
+                btn = self.template_widget_pool[position]
+                btn.configure(
+                    text=f">_   {title}",
+                    command=lambda i=index: self.select_template(i),
+                    fg_color=self.colors["accent_soft"] if selected else self.colors["surface"],
+                    hover_color=self.colors["surface_hover"],
+                    border_color=self.colors["accent_hover"] if selected else self.colors["border"],
+                    text_color=self.colors["text"],
+                    font=("Segoe UI", 14, "bold" if selected else "normal")
+                )
+            else:
+                btn = ctk.CTkButton(
+                    self.templates_list,
+                    text=f">_   {title}",
+                    command=lambda i=index: self.select_template(i),
+                    height=58,
+                    anchor="w",
+                    fg_color=self.colors["accent_soft"] if selected else self.colors["surface"],
+                    hover_color=self.colors["surface_hover"],
+                    border_width=1,
+                    border_color=self.colors["accent_hover"] if selected else self.colors["border"],
+                    corner_radius=12,
+                    text_color=self.colors["text"],
+                    font=("Segoe UI", 14, "bold" if selected else "normal")
+                )
+                self.template_widget_pool.append(btn)
+            btn.pack(fill="x", padx=0, pady=6)
+            self.template_widgets[index] = btn
+
+    def update_template_styles(self):
+        for index, btn in self.template_widgets.items():
+            selected = index == self.selected_template_index
+            btn.configure(
+                fg_color=self.colors["accent_soft"] if selected else self.colors["surface"],
+                border_color=self.colors["accent_hover"] if selected else self.colors["border"],
                 font=("Segoe UI", 14, "bold" if selected else "normal")
             )
-            btn.pack(fill="x", padx=0, pady=6)
 
     def select_first_template(self):
         if not self.data["categories"]:
@@ -549,7 +691,8 @@ class PasteHub(ctk.CTk):
         if templates:
             self.selected_template_index = 0
 
-        self.refresh_categories()
+        self.update_category_styles()
+        self.refresh_templates()
         self.load_selected_to_editor()
 
     def select_template(self, index):
@@ -558,7 +701,7 @@ class PasteHub(ctk.CTk):
         self.selected_template_index = index
         self.navigation_area = "templates"
         self.update_navigation_highlight()
-        self.refresh_templates()
+        self.update_template_styles()
         self.load_selected_to_editor()
 
     def get_selected_template(self):
@@ -596,12 +739,18 @@ class PasteHub(ctk.CTk):
 
         title = self.title_var.get().strip() or "Без названия"
         text = self.textbox.get("1.0", "end-1c")
+        changed = item.get("title", "") != title or item.get("text", "") != text
 
         item["title"] = title
         item["text"] = text
 
-        self.save_data()
-        self.refresh_templates()
+        if changed:
+            self.save_data()
+
+        if changed and self.search_var.get().strip():
+            self.refresh_templates()
+        elif changed and self.selected_template_index in self.template_widgets:
+            self.template_widgets[self.selected_template_index].configure(text=f">_   {title}")
 
         category = self.data["categories"][self.selected_category_index]["name"]
         self.breadcrumbs.configure(text=f"{category}  ›  {title}")
@@ -767,6 +916,114 @@ class PasteHub(ctk.CTk):
         self.refresh_categories()
         self.load_selected_to_editor()
 
+    def move_selected_template(self):
+        item = self.get_selected_template()
+        if item is None or self.selected_category_index is None:
+            messagebox.showinfo(
+                "Переместить шаблон",
+                "Сначала выберите шаблон.",
+                parent=self
+            )
+            return
+
+        targets = [
+            (index, category.get("name", "Без названия"))
+            for index, category in enumerate(self.data["categories"])
+            if index != self.selected_category_index
+        ]
+        if not targets:
+            messagebox.showinfo(
+                "Переместить шаблон",
+                "Создайте ещё одну категорию, чтобы переместить шаблон.",
+                parent=self
+            )
+            return
+
+        self.save_selected(silent=True)
+        source_index = self.selected_category_index
+        template_index = self.selected_template_index
+        title = item.get("title", "Без названия")
+        labels = [f"{name}  ·  {index + 1}" for index, name in targets]
+        target_by_label = {label: index for label, (index, _) in zip(labels, targets)}
+
+        dialog = ctk.CTkToplevel(self)
+        dialog.title("Переместить шаблон")
+        dialog.geometry("440x230")
+        dialog.resizable(False, False)
+        dialog.configure(fg_color=self.colors["bg"])
+        dialog.transient(self)
+        dialog.grab_set()
+
+        ctk.CTkLabel(
+            dialog,
+            text=f"Куда переместить «{title}»?",
+            font=("Segoe UI", 16, "bold"),
+            text_color=self.colors["text"],
+            anchor="w"
+        ).pack(fill="x", padx=24, pady=(24, 10))
+
+        selected_target = ctk.StringVar(value=labels[0])
+        target_menu = ctk.CTkOptionMenu(
+            dialog,
+            values=labels,
+            variable=selected_target,
+            height=44,
+            fg_color=self.colors["surface"],
+            button_color=self.colors["accent"],
+            button_hover_color=self.colors["accent_hover"],
+            text_color=self.colors["text"],
+            dropdown_fg_color=self.colors["card"],
+            dropdown_hover_color=self.colors["surface_hover"],
+            dropdown_text_color=self.colors["text"],
+            font=("Segoe UI", 14)
+        )
+        target_menu.pack(fill="x", padx=24)
+
+        buttons = ctk.CTkFrame(dialog, fg_color="transparent")
+        buttons.pack(fill="x", padx=24, pady=24)
+
+        def confirm_move():
+            target_index = target_by_label[selected_target.get()]
+            source = self.data["categories"][source_index]
+            moved_item = source["templates"].pop(template_index)
+            self.data["categories"][target_index].setdefault("templates", []).append(moved_item)
+
+            remaining = source.get("templates", [])
+            self.selected_category_index = source_index
+            self.selected_template_index = min(template_index, len(remaining) - 1) if remaining else None
+            self.navigation_area = "templates"
+
+            self.save_data()
+            dialog.destroy()
+            self.refresh_categories()
+            self.update_navigation_highlight()
+            self.load_selected_to_editor()
+            target_name = self.data["categories"][target_index].get("name", "Без названия")
+            self.status.configure(text=f"Шаблон «{title}» перемещён в «{target_name}»")
+
+        ctk.CTkButton(
+            buttons,
+            text="Отмена",
+            command=dialog.destroy,
+            width=100,
+            height=40,
+            fg_color=self.colors["surface"],
+            hover_color=self.colors["surface_hover"]
+        ).pack(side="right")
+        ctk.CTkButton(
+            buttons,
+            text="Переместить",
+            command=confirm_move,
+            width=130,
+            height=40,
+            fg_color=self.colors["accent"],
+            hover_color=self.colors["accent_hover"]
+        ).pack(side="right", padx=(0, 8))
+
+        dialog.bind("<Return>", lambda event: confirm_move())
+        dialog.bind("<Escape>", lambda event: dialog.destroy())
+        target_menu.focus_set()
+
     def rename_category(self):
         if self.selected_category_index is None:
             return
@@ -876,8 +1133,8 @@ class PasteHub(ctk.CTk):
         if not hasattr(self, "categories_card") or not hasattr(self, "templates_card"):
             return
 
-        active_color = "#A970FF"
-        inactive_color = "#312653"
+        active_color = self.colors["accent_text"]
+        inactive_color = self.colors["border"]
 
         self.categories_card.configure(
             border_color=active_color if self.navigation_area == "categories" else inactive_color,
@@ -982,7 +1239,7 @@ class PasteHub(ctk.CTk):
         dialog.title(title)
         dialog.geometry("420x190")
         dialog.resizable(False, False)
-        dialog.configure(fg_color="#070814")
+        dialog.configure(fg_color=self.colors["bg"])
         dialog.transient(self)
         dialog.grab_set()
 
@@ -992,15 +1249,15 @@ class PasteHub(ctk.CTk):
             dialog,
             text=label,
             font=("Segoe UI", 15, "bold"),
-            text_color="#F5F2FF"
+            text_color=self.colors["text"]
         ).pack(anchor="w", padx=22, pady=(22, 8))
 
         entry = ctk.CTkEntry(
             dialog,
             height=42,
-            fg_color="#101321",
-            border_color="#342A58",
-            text_color="#FFFFFF",
+            fg_color=self.colors["input"],
+            border_color=self.colors["border"],
+            text_color=self.colors["text"],
             corner_radius=12,
             font=("Segoe UI", 15)
         )
@@ -1026,8 +1283,8 @@ class PasteHub(ctk.CTk):
             command=ok,
             width=90,
             height=38,
-            fg_color="#5C2DCA",
-            hover_color="#8B5CFF",
+            fg_color=self.colors["accent"],
+            hover_color=self.colors["accent_hover"],
             corner_radius=10
         ).pack(side="right", padx=(8, 0))
 
@@ -1037,22 +1294,185 @@ class PasteHub(ctk.CTk):
             command=cancel,
             width=100,
             height=38,
-            fg_color="#272A43",
-            hover_color="#393D61",
+            fg_color=self.colors["surface"],
+            hover_color=self.colors["surface_hover"],
             corner_radius=10
         ).pack(side="right")
 
         dialog.wait_window()
         return result["value"]
 
-    def register_hotkeys(self):
-        ok = user32.RegisterHotKey(None, HOTKEY_ID, MOD_CONTROL | MOD_ALT, VK_SPACE)
+    # =========================
+    # SETTINGS
+    # =========================
 
-        if not ok:
-            self.after(0, lambda: self.status.configure(
-                text="Не удалось зарегистрировать Ctrl + Alt + Space"
-            ))
-            return
+    @staticmethod
+    def parse_hotkey(value):
+        parts = [part.strip() for part in value.split("+") if part.strip()]
+        modifier_names = {
+            "ctrl": (MOD_CONTROL, "Ctrl"), "control": (MOD_CONTROL, "Ctrl"),
+            "alt": (MOD_ALT, "Alt"), "shift": (MOD_SHIFT, "Shift"),
+            "win": (MOD_WIN, "Win"), "windows": (MOD_WIN, "Win")
+        }
+        modifiers = 0
+        display_modifiers = []
+        key_name = None
+
+        for part in parts:
+            normalized = part.lower()
+            if normalized in modifier_names:
+                flag, display = modifier_names[normalized]
+                if not modifiers & flag:
+                    modifiers |= flag
+                    display_modifiers.append(display)
+            elif key_name is None:
+                key_name = part.upper()
+            else:
+                raise ValueError("Укажите одну основную клавишу")
+
+        if not modifiers:
+            raise ValueError("Добавьте Ctrl, Alt, Shift или Win")
+        if not key_name:
+            raise ValueError("Добавьте основную клавишу")
+
+        if len(key_name) == 1 and (key_name.isalpha() or key_name.isdigit()):
+            vk = ord(key_name)
+        elif key_name == "SPACE":
+            vk, key_name = VK_SPACE, "Space"
+        elif key_name.startswith("F") and key_name[1:].isdigit() and 1 <= int(key_name[1:]) <= 12:
+            vk = 0x6F + int(key_name[1:])
+        else:
+            raise ValueError("Основная клавиша: A–Z, 0–9, F1–F12 или Space")
+
+        return modifiers, vk, " + ".join(display_modifiers + [key_name])
+
+    def open_settings(self):
+        dialog = ctk.CTkToplevel(self)
+        dialog.title("Настройки PasteHub")
+        dialog.geometry("500x480")
+        dialog.resizable(False, False)
+        dialog.configure(fg_color=self.colors["bg"])
+        dialog.transient(self)
+        dialog.grab_set()
+        dialog.grid_columnconfigure(0, weight=1)
+
+        ctk.CTkLabel(
+            dialog, text="Настройки", font=("Segoe UI", 24, "bold"),
+            text_color=self.colors["text"]
+        ).grid(row=0, column=0, sticky="w", padx=28, pady=(26, 18))
+
+        settings_card = self.card(dialog)
+        settings_card.grid(row=1, column=0, sticky="ew", padx=28)
+        settings_card.grid_columnconfigure(0, weight=1)
+
+        self.label(settings_card, "ГОРЯЧАЯ КЛАВИША ОТКРЫТИЯ / СКРЫТИЯ").grid(
+            row=0, column=0, sticky="w", padx=20, pady=(18, 6)
+        )
+        hotkey_var = ctk.StringVar(value=self.settings["hotkey"])
+        hotkey_entry = ctk.CTkEntry(
+            settings_card, textvariable=hotkey_var, height=44,
+            fg_color=self.colors["input"], border_color=self.colors["border"],
+            text_color=self.colors["text"], font=("Segoe UI", 15)
+        )
+        hotkey_entry.grid(row=1, column=0, sticky="ew", padx=20)
+        ctk.CTkLabel(
+            settings_card, text="Пример: Ctrl + Shift + P · клавиши A–Z, 0–9, F1–F12, Space",
+            text_color=self.colors["muted"], font=("Segoe UI", 11)
+        ).grid(row=2, column=0, sticky="w", padx=20, pady=(4, 14))
+
+        self.label(settings_card, "ТЕМА").grid(row=3, column=0, sticky="w", padx=20, pady=(0, 6))
+        theme_var = ctk.StringVar(value=self.settings["theme"])
+        theme_menu = ctk.CTkOptionMenu(
+            settings_card, variable=theme_var, values=list(THEMES), height=42,
+            fg_color=self.colors["accent"], button_color=self.colors["accent"],
+            button_hover_color=self.colors["accent_hover"], text_color=self.colors["on_accent"],
+            dropdown_fg_color=self.colors["card"], dropdown_text_color=self.colors["text"],
+            dropdown_hover_color=self.colors["surface_hover"]
+        )
+        theme_menu.grid(row=4, column=0, sticky="ew", padx=20, pady=(0, 14))
+
+        autostart_var = ctk.BooleanVar(value=self.is_autostart_enabled())
+        ctk.CTkCheckBox(
+            settings_card, text="Запускать PasteHub вместе с Windows",
+            variable=autostart_var, height=28, font=("Segoe UI", 14),
+            text_color=self.colors["text"], fg_color=self.colors["accent"],
+            hover_color=self.colors["accent_hover"], border_color=self.colors["border"]
+        ).grid(row=5, column=0, sticky="w", padx=20, pady=(0, 18))
+
+        error_label = ctk.CTkLabel(
+            dialog, text="", text_color=self.colors["danger_hover"], font=("Segoe UI", 12)
+        )
+        error_label.grid(row=2, column=0, sticky="w", padx=30, pady=(6, 0))
+
+        buttons = ctk.CTkFrame(dialog, fg_color="transparent")
+        buttons.grid(row=3, column=0, sticky="e", padx=28, pady=14)
+
+        def apply():
+            try:
+                _, _, normalized_hotkey = self.parse_hotkey(hotkey_var.get())
+            except ValueError as e:
+                error_label.configure(text=str(e))
+                return
+
+            theme_changed = theme_var.get() != self.settings["theme"]
+            self.settings["hotkey"] = normalized_hotkey
+            self.settings["theme"] = theme_var.get()
+            self.save_settings()
+            self.set_autostart(autostart_var.get())
+            self.reload_hotkey()
+            dialog.destroy()
+
+            if theme_changed:
+                self.apply_theme()
+            else:
+                self.hotkey_label.configure(text=normalized_hotkey)
+                self.status.configure(text="Настройки сохранены")
+
+        ctk.CTkButton(
+            buttons, text="Отмена", command=dialog.destroy, width=100, height=40,
+            fg_color=self.colors["surface"], hover_color=self.colors["surface_hover"]
+        ).pack(side="left", padx=(0, 8))
+        ctk.CTkButton(
+            buttons, text="Сохранить", command=apply, width=120, height=40,
+            fg_color=self.colors["accent"], hover_color=self.colors["accent_hover"]
+        ).pack(side="left")
+
+    def apply_theme(self):
+        self.save_selected(silent=True)
+        self.colors = THEMES[self.settings["theme"]]
+        ctk.set_appearance_mode(self.colors["mode"])
+        if self.search_refresh_job is not None:
+            self.after_cancel(self.search_refresh_job)
+            self.search_refresh_job = None
+        for widget in self.winfo_children():
+            widget.destroy()
+        self.category_widgets = {}
+        self.template_widgets = {}
+        self.template_widget_pool = []
+        self.configure(fg_color=self.colors["bg"])
+        self.build_ui()
+        self.update_navigation_highlight()
+        self.refresh_categories()
+        self.load_selected_to_editor()
+        self.status.configure(text=f"Тема «{self.settings['theme']}» применена")
+
+    def reload_hotkey(self):
+        if self.hotkey_thread_id:
+            user32.PostThreadMessageW(self.hotkey_thread_id, WM_RELOAD_HOTKEY, 0, 0)
+
+    def register_hotkeys(self):
+        self.hotkey_thread_id = ctypes.windll.kernel32.GetCurrentThreadId()
+
+        def register_current():
+            modifiers, vk, display = self.parse_hotkey(self.settings["hotkey"])
+            ok = user32.RegisterHotKey(None, HOTKEY_ID, modifiers, vk)
+            if not ok:
+                self.after(0, lambda: self.status.configure(
+                    text=f"Не удалось зарегистрировать {display}: сочетание уже занято"
+                ))
+            return ok
+
+        register_current()
 
         msg = wintypes.MSG()
 
@@ -1064,6 +1484,9 @@ class PasteHub(ctk.CTk):
 
             if msg.message == WM_HOTKEY and msg.wParam == HOTKEY_ID:
                 self.after(0, self.toggle_window)
+            elif msg.message == WM_RELOAD_HOTKEY:
+                user32.UnregisterHotKey(None, HOTKEY_ID)
+                register_current()
 
             user32.TranslateMessage(ctypes.byref(msg))
             user32.DispatchMessageW(ctypes.byref(msg))
@@ -1096,7 +1519,7 @@ class PasteHub(ctk.CTk):
         except Exception:
             return False
 
-    def toggle_autostart(self):
+    def set_autostart(self, enabled):
         try:
             key = winreg.OpenKey(
                 winreg.HKEY_CURRENT_USER,
@@ -1105,7 +1528,7 @@ class PasteHub(ctk.CTk):
                 winreg.KEY_SET_VALUE
             )
 
-            if self.autostart_var.get():
+            if enabled:
                 exe = sys.executable
                 script_path = os.path.abspath(__file__)
 
